@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const SERVER_NAME = "openclawcash";
-const SERVER_VERSION = "0.1.30";
+const SERVER_VERSION = "0.1.31";
 
 // Mirrors the API contract: "*" covers escrow events only, wallet events must be
 // named, and a subscription with no event types receives nothing.
