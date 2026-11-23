@@ -550,6 +550,30 @@ function getBaseUrl() {
   return raw;
 }
 
+// Venue master switches live on the server (shared/venue-switches.ts there). At startup we ask
+// GET /api/public/venues which venues are enabled and drop the tools of the others. Tools with no
+// `venue` field are never filtered. If the fetch fails for any reason the full tool list stays
+// (fail open), and the reason is logged to stderr.
+const ENABLED_VENUES_TIMEOUT_MS = 5000;
+
+async function loadEnabledVenues() {
+  try {
+    const response = await fetch(`${getBaseUrl()}/api/public/venues`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(ENABLED_VENUES_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = await response.json();
+    if (!body || !Array.isArray(body.venues) || !body.venues.every((id) => typeof id === "string")) {
+      throw new Error("unexpected response shape");
+    }
+    return new Set(body.venues);
+  } catch (error) {
+    process.stderr.write(`openclawcash-mcp: could not read /api/public/venues (${error instanceof Error ? error.message : String(error)}); keeping the full tool list.\n`);
+    return null;
+  }
+}
+
 function getAgentKey() {
   return getEnv("OPENCLAWCASH_AGENT_KEY", ["AGENTWALLETAPI_KEY"]);
 }
@@ -1562,6 +1586,7 @@ const tools = [
   },
   {
     name: "polymarket_market_resolve",
+    venue: "polymarket",
     description: "Resolve a Polymarket market URL/slug and human-readable outcome label to the exact CLOB tokenId required by order tools.",
     inputSchema: {
       type: "object",
@@ -1583,6 +1608,7 @@ const tools = [
   },
   {
     name: "polymarket_market_search",
+    venue: "polymarket",
     description: "Search Polymarket markets by query text. Use this when market_resolve returns market_not_found.",
     inputSchema: {
       type: "object",
@@ -1603,6 +1629,7 @@ const tools = [
   },
   {
     name: "polymarket_order_limit",
+    venue: "polymarket",
     description: withWriteSafety("Place a Polymarket limit order from a configured Polymarket-linked EVM wallet. Use this for explicit target-price orders; for close-position intent, prefer market SELL unless a limit price is explicitly requested."),
     inputSchema: {
       type: "object",
@@ -1627,6 +1654,7 @@ const tools = [
   },
   {
     name: "polymarket_order_market",
+    venue: "polymarket",
     description: withWriteSafety("Place a Polymarket market order from a configured Polymarket-linked EVM wallet. For close-position intent on open markets, default to side=SELL (SELL amount is shares); use limit SELL only for explicit target-price requests."),
     inputSchema: {
       type: "object",
@@ -1652,6 +1680,7 @@ const tools = [
   },
   {
     name: "polymarket_account",
+    venue: "polymarket",
     description: "Read Polymarket account summary for a configured Polymarket-linked EVM wallet.",
     inputSchema: {
       type: "object",
@@ -1671,6 +1700,7 @@ const tools = [
   },
   {
     name: "polymarket_orders",
+    venue: "polymarket",
     description: "List Polymarket open orders for a configured Polymarket-linked EVM wallet.",
     inputSchema: {
       type: "object",
@@ -1693,6 +1723,7 @@ const tools = [
   },
   {
     name: "polymarket_cancel_order",
+    venue: "polymarket",
     description: withWriteSafety("Cancel a Polymarket order for a configured Polymarket-linked EVM wallet."),
     inputSchema: {
       type: "object",
@@ -1714,6 +1745,7 @@ const tools = [
   },
   {
     name: "polymarket_clear_integration",
+    venue: "polymarket",
     description: withWriteSafety("Clear Polymarket integration for a configured Polymarket-linked EVM wallet."),
     inputSchema: {
       type: "object",
@@ -1733,6 +1765,7 @@ const tools = [
   },
   {
     name: "polymarket_activity",
+    venue: "polymarket",
     description: "List Polymarket trade activity for a configured Polymarket-linked EVM wallet.",
     inputSchema: {
       type: "object",
@@ -1754,6 +1787,7 @@ const tools = [
   },
   {
     name: "polymarket_positions",
+    venue: "polymarket",
     description: "List Polymarket open positions (open-market filtered) for a configured Polymarket-linked EVM wallet, including position PnL fields.",
     inputSchema: {
       type: "object",
@@ -1774,6 +1808,7 @@ const tools = [
   },
   {
     name: "polymarket_redeemable",
+    venue: "polymarket",
     description: "List currently redeemable Polymarket positions and tokenIds for a configured Polymarket-linked EVM wallet.",
     inputSchema: {
       type: "object",
@@ -1794,6 +1829,7 @@ const tools = [
   },
   {
     name: "polymarket_redeem",
+    venue: "polymarket",
     description: withWriteSafety("Redeem Polymarket position(s) for a configured Polymarket-linked EVM wallet. The server picks the signing path from the wallet config: signatureType 0 redeems directly on-chain (small POL gas required); 1 / 2 redeems through Polymarket's gasless relayer. Run polymarket_redeemable first to pick a tokenId for single redeem. Omit tokenId to redeem all currently redeemable positions. All-mode is chunked; loop while hasMoreRedeemable=true. Response includes signingPath ('direct' | 'gasless') and signatureType."),
     inputSchema: {
       type: "object",
@@ -2043,8 +2079,19 @@ function logError(error) {
   process.stderr.write(`${text}\n`);
 }
 
+// Tools offered to the client: the full list minus tools of venues the server has switched off.
+let activeToolsPromise = null;
+const getActiveTools = () => (activeToolsPromise ??= loadEnabledVenues().then((enabled) => {
+  if (!enabled) return tools;
+  const kept = tools.filter((tool) => !tool.venue || enabled.has(tool.venue));
+  const dropped = tools.length - kept.length;
+  if (dropped > 0) process.stderr.write(`openclawcash-mcp: ${dropped} tool(s) hidden: their venue is switched off on the server.\n`);
+  return kept;
+}));
+
 async function handleToolCall(params) {
-  const tool = tools.find((candidate) => candidate.name === params?.name);
+  const activeTools = await getActiveTools();
+  const tool = activeTools.find((candidate) => candidate.name === params?.name);
   if (!tool) {
     return toTextResult(`Unknown tool: ${params?.name || "<missing>"}`, true);
   }
@@ -2084,6 +2131,7 @@ async function handleRequest(message) {
   try {
     switch (method) {
       case "initialize":
+        void getActiveTools(); // start the venue lookup now so tools/list does not wait for it
         sendResponse(id, {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: {
@@ -2106,7 +2154,7 @@ async function handleRequest(message) {
 
       case "tools/list":
         sendResponse(id, {
-          tools: tools.map((tool) => ({
+          tools: (await getActiveTools()).map((tool) => ({
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
