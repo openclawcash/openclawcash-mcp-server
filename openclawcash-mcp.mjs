@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const SERVER_NAME = "openclawcash";
-const SERVER_VERSION = "0.1.31";
+const SERVER_VERSION = "0.1.32";
 
 // Mirrors the API contract: "*" covers escrow events only, wallet events must be
 // named, and a subscription with no event types receives nothing.
@@ -1523,7 +1523,7 @@ const tools = [
   },
   {
     name: "checkout_webhook_create",
-    description: withWriteSafety("Create a webhook subscription for escrow and/or wallet transaction events. Name the events you need in eventTypes; use "*" only when the user asks."),
+    description: withWriteSafety("Create a webhook subscription for escrow and/or wallet transaction events. Name the events you need in eventTypes; use \"*\" only when the user asks."),
     inputSchema: {
       type: "object",
       properties: {
@@ -1544,7 +1544,7 @@ const tools = [
   },
   {
     name: "checkout_webhook_update",
-    description: withWriteSafety("Update a webhook subscription (url, eventTypes, enabled). Name the events you need in eventTypes; use "*" only when the user asks."),
+    description: withWriteSafety("Update a webhook subscription (url, eventTypes, enabled). Name the events you need in eventTypes; use \"*\" only when the user asks."),
     inputSchema: {
       type: "object",
       properties: {
@@ -2002,7 +2002,35 @@ async function runSelfTest() {
     params: {},
   };
 
+  // Every tool must publish real text. A quoting slip in a description once evaluated to NaN
+  // ("..." * "..."), and clients showed "NaN" as the whole description of two tools.
+  const brokenText = /\bNaN\b|\bundefined\b|\[object Object\]/;
+  const brokenTools = [];
+  for (const tool of tools) {
+    const texts = [tool.description];
+    // Walks a JSON schema. Under "properties" the keys are field names (one field is itself
+    // called "description"), so only a schema node's own "description" counts as text.
+    const collect = (schema) => {
+      if (!schema || typeof schema !== "object") return;
+      if (Array.isArray(schema)) return schema.forEach(collect);
+      if ("description" in schema) texts.push(schema.description);
+      for (const [key, value] of Object.entries(schema)) {
+        if (key === "properties" && value && typeof value === "object") Object.values(value).forEach(collect);
+        else if (key !== "description") collect(value);
+      }
+    };
+    collect(tool.inputSchema);
+    if (typeof tool.name !== "string" || !tool.name || texts.some((text) => typeof text !== "string" || !text.trim() || brokenText.test(text))) {
+      brokenTools.push(tool.name);
+    }
+  }
+  if (brokenTools.length > 0) {
+    process.stderr.write(`Self-test failed: broken name or description text on: ${brokenTools.join(", ")}\n`);
+    process.exit(1);
+  }
+
   process.stdout.write("Self-test ok\n");
+  process.stdout.write(`- tools: ${tools.length}, every name and description is text\n`);
   process.stdout.write(`- protocolVersion: ${PROTOCOL_VERSION}\n`);
   process.stdout.write(`- server: ${SERVER_NAME}@${SERVER_VERSION}\n`);
   process.stdout.write(`- initialize sample: ${JSON.stringify(initRequest)}\n`);
