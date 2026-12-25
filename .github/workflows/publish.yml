@@ -1,11 +1,18 @@
-# Publishes @openclawcash/mcp-server to npm when a version tag (v1.2.3) is pushed.
-# Uses npm trusted publishing (OIDC): no npm token is stored anywhere. The npm
-# package must list this repo + workflow under Settings -> Trusted Publisher.
+# Publishes @openclawcash/mcp-server to npm when a version tag (v1.2.3) is pushed, then lists
+# that version in the official MCP registry (registry.modelcontextprotocol.io) from server.json.
+#
+# npm uses trusted publishing (OIDC): no npm token is stored anywhere. The npm package must list
+# this repo + workflow under Settings -> Trusted Publisher. The MCP registry also uses OIDC: the
+# run proves it comes from the openclawcash GitHub account, which owns io.github.openclawcash/*.
+#
+# "Run workflow" (workflow_dispatch) runs the registry job alone. Use it to list a version that
+# is already on npm; it publishes nothing to npm.
 name: publish
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +20,7 @@ permissions:
 
 jobs:
   publish:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +34,8 @@ jobs:
           [ "$pkg" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match package.json $pkg"; exit 1; }
           grep -q "const SERVER_VERSION = \"${pkg#v}\";" openclawcash-mcp.mjs || { echo "SERVER_VERSION in openclawcash-mcp.mjs does not match $pkg"; exit 1; }
           if grep -o "@openclawcash/mcp-server@[0-9][0-9.]*" README.md | grep -v "@${pkg#v}$"; then echo "README pins a version other than ${pkg#v}"; exit 1; fi
+      - name: server.json matches package.json
+        run: node .github/check-server-json.mjs
       - run: node --check openclawcash-mcp.mjs
       - run: node openclawcash-mcp.mjs --self-test
         env:
@@ -33,3 +43,39 @@ jobs:
       - run: npm --version
       # --loglevel verbose prints npm's "oidc" lines, so a trusted-publisher mismatch is visible in the log.
       - run: npm publish --provenance --access public --loglevel verbose
+
+  registry:
+    needs: publish
+    # After a successful npm publish, or alone when started by hand.
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.42
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: server.json matches package.json
+        run: node .github/check-server-json.mjs
+      - name: The npm version named in server.json exists and carries the same mcpName
+        timeout-minutes: 10
+        run: node .github/check-server-json.mjs --wait-for-npm
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - run: ./mcp-publisher validate
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish
