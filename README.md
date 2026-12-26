@@ -1,5 +1,7 @@
 # OpenClawCash MCP Server
 
+[![OpenClawCash Agent Wallet MCP server](https://glama.ai/mcp/servers/openclawcash/openclawcash-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/openclawcash/openclawcash-mcp-server)
+
 A crypto wallet for AI agents on Ethereum, Polygon, Base and Solana, as MCP tools. Your agent gets an
 API key, never a private key, and every action is checked against the spending limits, allowlist and
 testnet-only rules you set in [OpenClawCash](https://openclawcash.com) before anything is signed. It can
