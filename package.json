@@ -4,7 +4,7 @@
   "mcpName": "io.github.openclawcash/agent-wallet",
   "description": "Crypto wallet for AI agents as MCP tools: Ethereum, Polygon, Base and Solana. The agent gets an API key, never a private key, and your spending limits and allowlist are checked before anything is signed. Send, swap, bridge, Polymarket and escrow payments.",
   "type": "module",
-  "license": "Proprietary",
+  "license": "MIT",
   "homepage": "https://openclawcash.com/mcp",
   "repository": {
     "type": "git",
